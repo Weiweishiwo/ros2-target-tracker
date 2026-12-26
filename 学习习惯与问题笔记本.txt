@@ -1,0 +1,45 @@
+基础薄弱 + 提高效率：3 个学习习惯
+==================================
+
+1. “2:8 原则”
+   20% 时间看视频/查文档，80% 时间自己动手写代码、改代码、解决报错。
+   只看视频不敲代码，过两周还是不会。
+
+2. 把 AI 当教练，别当枪手
+   遇到报错或不懂的代码让 AI 给你逐行讲原理、出练习题、检查你的代码漏洞；
+   但关键代码一定要自己敲一遍并跑通，合上 AI 也要能讲出思路。
+
+3. 做“问题笔记本”
+   每踩一个环境坑、编译坑、ROS 通信坑，就简单记下：
+   “现象 -> 原因 -> 怎么解决的”。
+   这些以后全是面试时最有真实感的谈资。
+
+
+----------------------------------
+问题笔记本（可直接往下补充）
+----------------------------------
+
+日期：2026-12-25
+现象：运行 ros2 node list / ros2 topic list 看不到 /talker 和 /chatter，echo 提示尚未发布。
+原因：提前把运行 talker 的终端关掉了；ROS 2 查询命令只显示此刻正在运行的节点和话题。
+解决办法：保持发布节点终端一直运行，再另开终端查看或 echo。
+
+日期：2026-12-25
+现象：colcon build 后在 src/ 下生成了 build/install/log，运行 ros2 run 提示 Package 'target_tracker_demo' not found。
+原因：在 ~/桌面/ros2_workspace/src 里执行了 colcon build（跑错目录），且编译后需要 source install/setup.bash。
+解决办法：回到工作空间根目录 ~/桌面/ros2_workspace，删除 src/{build,install,log}，在根目录重新编译并 source install/setup.bash。
+
+日期：2026-12-25
+现象：colcon build 报错 ModuleNotFoundError: No module named 'catkin_pkg'。
+原因：~/.local/bin 里 uv 安装的 python3.12 排在 PATH 前面，CMake 抓错了 Python；而 ROS 2 的 catkin_pkg 装在系统 /usr/bin/python3 里。
+解决办法：不删除 python3.12，编译时加 --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3 强制使用系统 Python。
+
+日期：2026-12-25
+现象：mock_detector_node.cpp 报了一串 error（publisher_ 未声明、SharePtr 不是类型、geomertry_msgs 未声明），且话题名写成了 "/target_poinr"。
+原因：手敲拼写错误（SharePtr 少 d、geomertry_msgs 多 r、"/target_poinr" 末尾 r 应为 t）。一个类型错误会导致变量定义失败，从而引发后续多行连锁报错。
+解决办法：读 C++ 报错永远先修第 1 个 error，同时人工检查字符串类话题名（拼错编译器不会报错），修改后记得 Ctrl+S 保存再编译。
+
+日期：
+现象：
+原因：
+解决办法：
