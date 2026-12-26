@@ -226,3 +226,236 @@ int main(int argc, char * argv[])
 9. 退出 `spin()` → `rclcpp::shutdown()` 清理 → `return 0` 结束
 
 如果你看完这版还有哪一行（比如模板 `< >`、智能指针、Lambda 或者构造函数初始化列表）觉得半懂不懂，直接点名那一行，我再举生活例子帮你拆！
+
+这份 `TrackerNode` 的整体骨架和上一份 `MockDetectorNode` 几乎一样，**真正的“新知识点”只有 4 个**：
+1. 新的消息类型 `Twist`（两层点号：`cmd.linear.x`、`cmd.angular.z`）
+2. 订阅者 `create_subscription` + **带参数的 Lambda**
+3. C++ 高频写法：**`const 类型 & 变量名`（常量引用）**
+4. 机器人追踪的经典逻辑：**死区（deadzone）+ 比例控制（P 控制）+ 右手定则负号**
+
+下面同样逐块逐行彻底拆开讲！
+
+---
+
+### 第 1 块：头文件（对比上一个节点看）
+```cpp
+#include <cmath>                       // std::abs 取绝对值
+#include <memory>                      // std::make_shared 智能指针
+#include "rclcpp/rclcpp.hpp"           // ROS 2 C++ 核心库
+#include "geometry_msgs/msg/point.hpp" // 输入：目标坐标 Point
+#include "geometry_msgs/msg/twist.hpp" // 输出：小车速度 Twist
+```
+
+- **为什么少了 `#include <chrono>` 和 `using namespace std::chrono_literals;`？**
+  - 上一个节点需要“每隔 `500ms` 发一次”，所以要用定时器 + 时间单位。
+  - 这个节点**不需要闹钟**！它是“被动触发”的：`/target_point` 每来一条消息，它就自动算一次、发一次速度，所以根本用不到时间单位。
+- **为什么多了 `"geometry_msgs/msg/twist.hpp"`？**
+  - 这个节点既要**收** `Point`（目标坐标），又要**发** `Twist`（小车速度指令），两个消息类型的定义头文件都要引进来。
+- **`<cmath>`**：这里用到了它里面的 `std::abs()`，用来求**浮点数的绝对值**（比如 `std::abs(-0.35)` 得到 `0.35`）。
+  - *顺便涨知识*：C 语言里 `abs` 常只管整数，C++ 里引入 `<cmath>` 后用 `std::abs` 可以安全处理 `double` 小数，不会不小心把 `0.05` 截断成整数 `0`。
+
+---
+
+### 第 2 块：类的定义与构造函数（和上一份结构相同）
+```cpp
+class TrackerNode : public rclcpp::Node
+{
+public:
+  TrackerNode()
+  : Node("tracker_node")
+  {
+```
+
+- `class TrackerNode : public rclcpp::Node`：定义一个叫 `TrackerNode` 的类，公有继承官方基础节点类 `rclcpp::Node`。
+- `public:`：构造函数放这里，方便 `main()` 从外部创建节点对象。
+- `TrackerNode() : Node("tracker_node")`：构造函数通过初始化列表，把节点在 ROS 2 网络里的名字登记成 `"tracker_node"`（`ros2 node list` 会显示 `/tracker_node`）。
+
+---
+
+### 第 3 块：创建速度发布者（认识 `Twist` 结构）
+```cpp
+    publisher_ = this->create_publisher<geometry_msgs::msg::Twist>("/cmd_vel", 10);
+```
+
+语法和上一份一模一样，唯一变了两个东西：
+- **消息类型**从 `Point` 换成了 `Twist`
+- **话题名**从 `"/target_point"` 换成了 `"/cmd_vel"`（ROS 机器人圈子约定俗成的“速度控制”话题名，wheeltec 小车也是订阅它来动的）
+
+**`Twist` 里面长什么样？** 它是一个“**嵌套结构体**”——里面套了两个 `Vector3` 小盒子：
+- **`cmd.linear`**（线速度，单位 **m/s**）：包含 `x`（前后）、`y`（左右平移，普通两轮差速车用不到）、`z`（上下飞，无人机才用）。
+- **`cmd.angular`**（角速度，单位 **rad/s** 弧度/秒）：包含 `x`（横滚）、`y`（俯仰）、`z`（绕垂直轴水平左右转）。
+
+所以平面小车一般只填两个字段：`cmd.linear.x`（前进/后退）和 `cmd.angular.z`（左转/右转）。
+
+---
+
+### 第 4 块：创建订阅者 + `const &` 常量引用（本文件核心重点！）
+```cpp
+    subscription_ = this->create_subscription<geometry_msgs::msg::Point>(
+      "/target_point",
+      10,
+      [this](const geometry_msgs::msg::Point & msg) { this->target_callback(msg); }
+    );
+```
+
+这一段看着长，拆开其实只有 **3 个参数**：
+
+1. **尖括号 `<geometry_msgs::msg::Point>`**：告诉订阅者“你要收的消息格式是 `Point`”，**必须和发布者发出来的格式一模一样**，否则收不到。
+2. **第 1 个参数 `"/target_point"`**：去订阅哪个话题（频道名），**也必须和发布者发的话题名完全一致**（多一个字母、少一个 `/` 都连不上）。
+3. **第 2 个参数 `10`**：接收端缓存队列长度。如果消息来得太快、回调还没算完，最多排队存 10 条。
+4. **第 3 个参数（Lambda 回调函数）**：
+   `[this](const geometry_msgs::msg::Point & msg) { this->target_callback(msg); }`
+
+   **对照上一个节点的定时器 Lambda 看区别：**
+   - 上一个定时器：`[this]() { ... }` → 圆括号是空的，因为闹钟不传数据。
+   - 这一个订阅者：`[this](const geometry_msgs::msg::Point & msg) { ... }` → 圆括号里有东西了！因为每当 `/target_point` 收到一条消息，ROS 2 会**把这条消息塞进参数 `msg` 里递给你**。
+
+   **重点拆解 `const geometry_msgs::msg::Point & msg`（C++ 面试超常考）：**
+   - **`geometry_msgs::msg::Point`**：消息的类型。
+   - **`&`（引用）**：**“直接递原件，不复印”**。
+     - 如果不写 `&`（值传递），每次收到消息都要把整个 `msg` **复制一份**再传进函数。
+     - 对 `Point` 这种只有 3 个小数的消息感觉不明显，但等你以后订阅**摄像头图像（几 MB）或激光雷达点云（几十 MB）**时，不写 `&` 会疯狂拷贝内存、CPU 直接卡死！
+   - **`const`（常量）**：**“给原件加个只读玻璃罩”**。
+     - 既然直接看的是原件，加了 `const` 编译器就会保证：“函数里只能**读** `msg.x`，如果手滑写成 `msg.x = 0.0` 修改它，直接编译报错拦住你。”
+   - 合起来：`const ... & msg` 的标准读法叫**常量引用**，意思就是 **“零拷贝 + 防误改”**，几乎是 C++ 传大对象参数时的黄金写法。
+5. **`{ this->target_callback(msg); }`**：收到 `msg` 后，立刻转手交给下面自己写的 `target_callback` 函数去处理。
+6. **`subscription_ =`**：和 `timer_` 同理！**必须存进类的成员变量里**；如果不存，构造函数一结束，订阅者对象当场被销毁，这个节点就变“聋”了，一条消息都收不到。
+
+---
+
+### 第 5 块：日志打印
+```cpp
+    RCLCPP_INFO(this->get_logger(), "Tracker node started.");
+```
+节点初始化完成时打一行启动日志（同上一份，开头会自动带上 `[tracker_node]`）。
+
+---
+
+### 第 6 块：`target_callback`（核心追踪逻辑）
+```cpp
+private:
+  void target_callback(const geometry_msgs::msg::Point & msg)
+  {
+    geometry_msgs::msg::Twist cmd;
+
+    if (std::abs(msg.x) < deadzone_) {
+      cmd.linear.x = 0.2;
+      cmd.angular.z = 0.0;
+    } else {
+      cmd.linear.x = 0.1;
+      cmd.angular.z = -kp_ * msg.x;
+    }
+
+    publisher_->publish(cmd);
+    RCLCPP_INFO(
+      this->get_logger(),
+      "Target x=%.2f -> cmd_vel linear.x=%.2f, angular.z=%.2f",
+      msg.x, cmd.linear.x, cmd.angular.z
+    );
+  }
+```
+
+#### ① `geometry_msgs::msg::Twist cmd;`
+造一个准备发出去的速度指令对象 `cmd`（普通对象，不是指针，所以后面用 `.`）。
+- *细节加分项*：如果是 C++ 普通裸结构体，只给 `linear.x` 赋值的话，`linear.y` 里面可能是随机垃圾值；但 **ROS 2 自动生成的消息类自带默认构造函数，会把 6 个分量默认全初始化为 `0.0`**，所以没改到的 `linear.y`、`linear.z`、`angular.x`、`angular.y` 都是安全的 `0.0`。
+
+#### ② 死区判断：`if (std::abs(msg.x) < deadzone_)`
+- `deadzone_` 在下面设的是 `0.08`。
+- **为什么要加 `std::abs(...)` 取绝对值？**
+  - 目标稍微偏左一点（`msg.x = -0.05`）或稍微偏右一点（`msg.x = +0.05`），其实都算“已经对准了”。
+  - 如果漏写 `std::abs`，直接写 `msg.x < deadzone_`，那只要目标在**最左边**（比如 `msg.x = -0.9`），`-0.9 < 0.08` 居然也会判定为 `true`（“已对准”），小车就直接往前冲跑偏了！
+- **为什么要设置“死区”？**
+  - 真实摄像头的目标检测框永远有一点点抖动（比如一会儿 `x = -0.01`，一会儿 `x = +0.01`）。没有死区的话，小车就会跟着不停“左抖一下、右抖一下”。加个 `±0.08` 的宽容区，只要落在这个范围内就安稳直行：`linear.x = 0.2`、`angular.z = 0.0`。
+
+#### ③ `else` 分支：比例控制（P 控制）
+```cpp
+      cmd.linear.x = 0.1;
+      cmd.angular.z = -kp_ * msg.x;
+```
+- **先减速**：没对准的时候把前进速度从 `0.2` 降到 `0.1`，一边稳稳挪动一边把头转过去。
+- **P 控制（Proportional 比例控制）**：PID 控制里最简单、最实用的就是这个 **P**——**偏得越远，转得越快；快对准了，转得越慢**。
+  - 公式：`转向角速度 = -比例系数 kp_ × 水平偏移 msg.x`（这里 `kp_ = 0.8`）。
+- **为什么前面必须有个负号 `-`？（ROS 右手定则）**
+  - 站在小车正上方往下看（ROS 机器人标准坐标系）：
+    - 车头朝前 = `+X`
+    - 车体左侧 = `+Y`
+    - 垂直头顶朝上 = `+Z`
+  - 伸出**右手**，大拇指朝上对准 `+Z`，剩下四根手指自然弯曲的方向是**逆时针（向左转）**——所以 ROS 里规定：
+    - **`angular.z > 0` = 左转（逆时针）**
+    - **`angular.z < 0` = 右转（顺时针）**
+  - 而我们约定目标偏移 `msg.x > 0` 代表目标在**画面右边**，`msg.x < 0` 代表目标在**画面左边**。
+  - 如果不加负号，目标在右边（`+`），小车反而往左转（`+`），越追越偏！加了负号才能**“目标在右 → 负角速度右转；目标在左 → 正角速度左转”**。
+
+**代 3 个具体数字算一遍，瞬间就懂了：**
+
+| 收到 `msg.x`（目标位置） | `std::abs(msg.x) < 0.08`? | `linear.x` | `angular.z = -0.8 * msg.x` | 小车动作 |
+| --- | --- | --- | --- | --- |
+| `+0.50`（偏右） | 否（0.50 ≥ 0.08） | `0.10` | **`-0.40`** | 慢速前进 + 较快**右转** |
+| `-0.50`（偏左） | 否（0.50 ≥ 0.08） | `0.10` | **`+0.40`** | 慢速前进 + 较快**左转** |
+| `+0.05`（几乎居中） | 是（0.05 < 0.08） | `0.20` | **`0.00`** | 稍快**直行**，不晃 |
+
+#### ④ 发布与日志
+```cpp
+    publisher_->publish(cmd);
+    RCLCPP_INFO(
+      this->get_logger(),
+      "Target x=%.2f -> cmd_vel linear.x=%.2f, angular.z=%.2f",
+      msg.x, cmd.linear.x, cmd.angular.z
+    );
+```
+- `publisher_->publish(cmd);`：把算好的 `cmd` 发到 `/cmd_vel`（因为 `publisher_` 是智能指针，用 `->`）。
+- `RCLCPP_INFO` 里有 **3 个 `%.2f`**，后面紧跟的 `msg.x`、`cmd.linear.x`、`cmd.angular.z` **严格按从左到右的顺序**一对一填进去，都保留 2 位小数。
+
+---
+
+### 第 7 块：成员变量
+```cpp
+  rclcpp::Subscription<geometry_msgs::msg::Point>::SharedPtr subscription_;
+  rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr publisher_;
+  double deadzone_{0.08};
+  double kp_{0.8};
+};
+```
+
+- **`subscription_`**：保存订阅者的共享智能指针（类型名是 `rclcpp::Subscription<接收的消息类型>::SharedPtr`）。
+- **`publisher_`**：保存发布者的共享智能指针（类型名是 `rclcpp::Publisher<发送的消息类型>::SharedPtr`）。
+- **拼写提醒**：`SharedPtr` = `Shared` + `Ptr`，很多人手敲会漏掉 `d` 写成 `SharePtr` 导致编译报错。
+- **为什么把 `deadzone_` 和 `kp_` 放成成员变量，而不是直接把 `0.08`、`0.8` 写死在 `if` 里？**
+  - 这叫避免“魔法数字（magic number）”。集中放在一起，以后调参一眼就能找到并修改；再往后进阶，还可以轻松改成 ROS 2 **参数（Parameter）**，不用重新编译就能在命令行动态调！
+- 最后的 `};`：类定义结尾的分号不能漏。
+
+---
+
+### 第 8 块：`main()` 主函数
+```cpp
+int main(int argc, char * argv[])
+{
+  rclcpp::init(argc, argv);
+  rclcpp::spin(std::make_shared<TrackerNode>());
+  rclcpp::shutdown();
+  return 0;
+}
+```
+和上一份**完全一样**，只是把造的节点换成了 `TrackerNode`：
+1. `rclcpp::init`：启动 ROS 2 通信底座。
+2. `std::make_shared<TrackerNode>()`：创建节点并触发构造函数（建好 `/cmd_vel` 发布者 + `/target_point` 订阅者）。
+3. `rclcpp::spin(...)`：原地循环监听——**只要 `/target_point` 来新消息，就帮你自动调用 `target_callback`**。
+4. 按 `Ctrl+C` 退出 `spin` → `rclcpp::shutdown()` 优雅清理 → `return 0` 结束。
+
+---
+
+### 两个节点合起来的完整数据流
+
+```text
+MockDetectorNode (每 0.5 秒触发一次定时器)
+    │
+    │ 往 /target_point 发 Point(x=sin(t), y=0, z=0)
+    ▼
+TrackerNode (只要收到消息就触发 target_callback)
+    │
+    │ 算出死区 + P 控制结果，往 /cmd_vel 发 Twist(linear.x, angular.z)
+    ▼
+(以后接仿真小车或轮趣实车，底盘订阅 /cmd_vel 就会真的动起来！)
+```
+
+如果把这俩节点的每一行都看顺了，你其实已经掌握了 **ROS 2 最核心的“感知 → 决策 → 控制”通信闭环**！还有哪一行想深挖（比如 `msg` 里的 `&`、右手定则、或者如果将来同时有两个话题订阅该怎么办），随时点名问我。

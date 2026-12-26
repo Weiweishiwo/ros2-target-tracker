@@ -39,6 +39,21 @@
 原因：手敲拼写错误（SharePtr 少 d、geomertry_msgs 多 r、"/target_poinr" 末尾 r 应为 t）。一个类型错误会导致变量定义失败，从而引发后续多行连锁报错。
 解决办法：读 C++ 报错永远先修第 1 个 error，同时人工检查字符串类话题名（拼错编译器不会报错），修改后记得 Ctrl+S 保存再编译。
 
+日期：2026-12-26
+现象：运行 ros2 run target_tracker_demo tracker_node 提示 No executable found。
+原因：上一次 colcon build 实际上编译失败了，install/ 里没有生成可执行文件；同时话题名大小写不一致（ROS 2 话题名严格区分大小写，写错编译不报错但收不到消息）。
+解决办法：每次 colcon build 后先确认最后一行是 Summary: 1 package finished 再运行节点；排查节点通信不通时优先检查两端话题名大小写是否完全一致。
+
+日期：2026-12-26
+现象：colcon build 显示成功，但 ros2 launch 提示在 share/<包名> 下找不到 launch 文件。
+原因：CMake 中未定义的变量名不会报错，会静默展开为空字符串，导致 launch/ 被安装到了上一层 share/launch/ 目录。
+解决办法：修正 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME}) 并删掉装错位置的目录重编；记住规律：可执行程序装 lib/${PROJECT_NAME}，launch/config 等资源目录装 share/${PROJECT_NAME}。
+
+日期：2026-12-26（核心备忘）
+现象：容易混淆 ROS 转向正负、ros2 param set 传参报错类型不匹配、VS Code 找不到 ROS 2 头文件画红线。
+原因：① ROS 遵循右手定则（Z 轴朝上）；② double 参数传入整数会被判定为类型不匹配；③ VS Code 默认不知道 /opt/ros/lyrical/include 搜索路径。
+解决办法：① angular.z 正=左转（逆时针），负=右转（顺时针）；② ros2 param set 改 double 参数必须带小数点（如 1.0）；③ 编译加 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 生成 compile_commands.json，并在 .vscode/c_cpp_properties.json 中引用。
+
 日期：
 现象：
 原因：
