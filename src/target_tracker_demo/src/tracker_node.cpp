@@ -13,6 +13,7 @@ public:
         this->declare_parameter<double>("kp", 0.8);
         this->declare_parameter<double>("deadzone", 0.08);
         this->declare_parameter<double>("linear_speed", 0.1);
+        this->declare_parameter<double>("max_angular_speed", 0.5);
         publisher_ = this->create_publisher<geometry_msgs::msg::Twist>("/cmd_vel", 10);
 
         subscription_ = this->create_subscription<geometry_msgs::msg::Point>(
@@ -30,6 +31,7 @@ private:
         const double kp = this->get_parameter("kp").as_double();
         const double deadzone = this->get_parameter("deadzone").as_double();
         const double linear_speed = this->get_parameter("linear_speed").as_double();
+        const double max_angular_speed = this->get_parameter("max_angular_speed").as_double();
         geometry_msgs::msg::Twist cmd;
 
         if (std::abs(msg.x) < deadzone) {
@@ -38,6 +40,12 @@ private:
         } else {
             cmd.linear.x = linear_speed;
             cmd.angular.z = -kp * msg.x;
+        }
+
+        if (cmd.angular.z > max_angular_speed){
+            cmd.angular.z = max_angular_speed;
+        }else if (cmd.angular.z < -max_angular_speed){
+            cmd.angular.z = -max_angular_speed;
         }
 
         publisher_->publish(cmd);
