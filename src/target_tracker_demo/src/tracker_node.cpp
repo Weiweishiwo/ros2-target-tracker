@@ -42,9 +42,9 @@ private:
             cmd.angular.z = -kp * msg.x;
         }
 
-        if (cmd.angular.z > max_angular_speed){
+        if (cmd.angular.z > max_angular_speed) {
             cmd.angular.z = max_angular_speed;
-        }else if (cmd.angular.z < -max_angular_speed){
+        } else if (cmd.angular.z < -max_angular_speed){
             cmd.angular.z = -max_angular_speed;
         }
 

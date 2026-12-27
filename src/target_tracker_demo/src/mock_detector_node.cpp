@@ -12,6 +12,7 @@ public:
     MockDetectorNode()
     : Node("mock_detector_node")
     {
+        this->declare_parameter<double>("step", 0.2);
         publisher_ = this->create_publisher<geometry_msgs::msg::Point>("/target_point", 10);
 
         timer_ = this->create_wall_timer(
@@ -25,6 +26,7 @@ public:
 private:
     void publish_mock_target()
     {
+        const double step = this->get_parameter("step").as_double();
         geometry_msgs::msg::Point msg;
         msg.x = std::sin(t_);
         msg.y = 0.0;
@@ -33,7 +35,7 @@ private:
         publisher_->publish(msg);
         RCLCPP_INFO(this->get_logger(), "Publishing target offset: x=%.2f, y=%.2f", msg.x, msg.y);
 
-        t_ += 0.2;
+        t_ += step;
     }
 
     rclcpp::Publisher<geometry_msgs::msg::Point>::SharedPtr publisher_;
